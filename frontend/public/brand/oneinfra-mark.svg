@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="OneInfra temporary mark">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1f5145"/>
+      <stop offset="1" stop-color="#10332c"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <path d="M84 392V220C84 121 164 84 256 84s172 37 172 136v172" fill="none" stroke="#f3ead8" stroke-width="38" stroke-linecap="round"/>
+  <path d="M154 392V236c0-57 46-92 102-92s102 35 102 92v156" fill="none" stroke="#d5ab67" stroke-width="12" stroke-linecap="round"/>
+  <path d="M256 234v158M114 392h284" fill="none" stroke="#f3ead8" stroke-width="30" stroke-linecap="round"/>
+  <circle cx="382" cy="126" r="36" fill="#d5ab67" stroke="#1a473d" stroke-width="14"/>
+</svg>

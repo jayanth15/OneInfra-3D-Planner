@@ -1,0 +1,10 @@
+fastapi>=0.115
+sqlmodel>=0.0.22
+psycopg[binary]>=3.2
+pydantic-ai>=2.83.0
+pydantic-ai-harness[repair-tool-arguments]>=0.83.0
+pydantic-settings>=2.6
+uvicorn>=0.32
+python-dotenv>=1.0
+mcp>=2.0
+sse-starlette>=2.0

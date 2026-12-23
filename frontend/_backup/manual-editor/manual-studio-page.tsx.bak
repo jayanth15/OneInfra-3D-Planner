@@ -1,0 +1,1969 @@
+"use client"
+
+import * as React from "react"
+import dynamic from "next/dynamic"
+import Link from "next/link"
+import { useParams, useRouter } from "next/navigation"
+import {
+  AlertTriangleIcon,
+  ArrowLeftIcon,
+  BotIcon,
+  BoxIcon,
+  CheckCircle2Icon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  Code2Icon,
+  CompassIcon,
+  DownloadIcon,
+  EyeIcon,
+  FileTextIcon,
+  LayersIcon,
+  PanelLeftCloseIcon,
+  PanelLeftOpenIcon,
+  PanelRightCloseIcon,
+  PanelRightOpenIcon,
+  PlugZapIcon,
+  PrinterIcon,
+  Redo2Icon,
+  RefreshCwIcon,
+  RotateCcwIcon,
+  RotateCwIcon,
+  RulerIcon,
+  SaveIcon,
+  SlidersHorizontalIcon,
+  SparklesIcon,
+  Undo2Icon,
+  Wand2Icon,
+  XCircleIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+
+import { AIChatPanel } from "@/components/ai-chat-panel"
+import { AILayoutDialog } from "@/components/ai-layout-dialog"
+import { AreaInspector } from "@/components/area-inspector"
+import { BlueprintPrintSheet } from "@/components/blueprint-print-sheet"
+import { FloorPlan2D } from "@/components/floor-plan-2d"
+import type { CameraPreset, ViewLevelMode } from "@/components/floor-plan-3d"
+import { JsonPlanStudio, type JsonPlanStudioHandle } from "@/components/json-plan-studio"
+import { MCPConnectDialog } from "@/components/mcp-connect-dialog"
+import { PlaceToolPanel, type PlacementTool } from "@/components/place-tool-panel"
+import {
+  VisualPlanEditor,
+  type VisualPlanEditorHandle,
+} from "@/components/visual-plan-editor"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { NumberInput } from "@/components/ui/number-input"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { Separator } from "@/components/ui/separator"
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet"
+import { Spinner } from "@/components/ui/spinner"
+import { Switch } from "@/components/ui/switch"
+import { Textarea } from "@/components/ui/textarea"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { usePlanHistory } from "@/hooks/use-plan-history"
+import { api, ApiError, type SchemaFieldError } from "@/lib/api"
+import type { CanvasSelection } from "@/lib/canvas-selection"
+import { formatArea } from "@/lib/measurements"
+import {
+  clearFloorSpaces,
+  generateColumnGridForFloor,
+  resetPlanToEmptyPlot,
+  rotatePlan90,
+  roundTenth,
+  updateOverallBuiltUpSize,
+  updatePlotSmart,
+  updatePlotTotalArea,
+} from "@/lib/plan-mutations"
+import { autoFixAllIssues, getQuickFixesForIssue } from "@/lib/plan-quick-fixes"
+import type {
+  ArchitecturalPlanDocument,
+  AreaUnit,
+  BrandingConfig,
+  PlanAnalysisResponse,
+  ProjectRecord,
+  ValidationIssue,
+  ValidationReport,
+} from "@/lib/plan-types"
+import { cn } from "@/lib/utils"
+import { createOuterWallsFromFootprint, detectEnclosedWallZones } from "@/lib/wall-room-mapper"
+
+const FloorPlan3D = dynamic(
+  () => import("@/components/floor-plan-3d").then((m) => m.FloorPlan3D),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full w-full items-center justify-center bg-muted/40">
+        <Spinner />
+      </div>
+    ),
+  }
+)
+
+type PreviewPane = "2d" | "3d" | "split" | "areas"
+type MobilePane = "tools" | "canvas" | "inspector"
+type RightSidebarTab = "inspector" | "chat"
+
+function isEditableInputTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.closest(".monaco-editor")) return true
+  return (
+    target.isContentEditable ||
+    target.tagName === "INPUT" ||
+    target.tagName === "TEXTAREA" ||
+    target.tagName === "SELECT"
+  )
+}
+
+interface ProjectMetaState {
+  title: string
+  subtitle: string
+  bhkLabel: string
+  location: string
+  description: string
+  status: "published" | "draft"
+}
+
+export default function AdminHybridStudioPage() {
+  const params = useParams<{ slug: string }>()
+  const router = useRouter()
+  const slug = params.slug
+  const jsonRef = React.useRef<JsonPlanStudioHandle | null>(null)
+  const visualRef = React.useRef<VisualPlanEditorHandle | null>(null)
+
+  const [loading, setLoading] = React.useState(true)
+  const [project, setProject] = React.useState<ProjectRecord | null>(null)
+  const [meta, setMeta] = React.useState<ProjectMetaState>({
+    title: "",
+    subtitle: "",
+    bhkLabel: "",
+    location: "",
+    description: "",
+    status: "draft",
+  })
+  const [metaOpen, setMetaOpen] = React.useState(false)
+
+  const [savedJsonText, setSavedJsonText] = React.useState("")
+  const [parsedPlan, setParsedPlan] = React.useState<ArchitecturalPlanDocument | null>(null)
+  const [syntaxError, setSyntaxError] = React.useState<string | null>(null)
+  const [schemaErrors, setSchemaErrors] = React.useState<SchemaFieldError[]>([])
+  const [validation, setValidation] = React.useState<ValidationReport | null>(null)
+  const [analysis, setAnalysis] = React.useState<PlanAnalysisResponse | null>(null)
+  const [validating, setValidating] = React.useState(false)
+  const [dirty, setDirty] = React.useState(false)
+  const [saving, setSaving] = React.useState(false)
+
+  // Phase 2: SSE Live Sync
+  const [liveConnected, setLiveConnected] = React.useState(false)
+  const [externalUpdate, setExternalUpdate] = React.useState<{
+    source: string
+    updatedAt: string
+  } | null>(null)
+  const lastLocalSaveAtRef = React.useRef<string | null>(null)
+  const dirtyRef = React.useRef(false)
+
+  // Phase 3: 3-Zone Studio + Placement Mode + Developer JSON Sheet
+  const [placementTool, setPlacementTool] = React.useState<PlacementTool>({ mode: "select" })
+  const [leftRailOpen, setLeftRailOpen] = React.useState(true)
+  const [rightInspectorOpen, setRightInspectorOpen] = React.useState(true)
+  const [rightTab, setRightTab] = React.useState<RightSidebarTab>("inspector")
+  const [resetMenuOpen, setResetMenuOpen] = React.useState(false)
+  const [sizePopoverOpen, setSizePopoverOpen] = React.useState(false)
+  const [jsonSheetOpen, setJsonSheetOpen] = React.useState(false)
+  const [previewPane, setPreviewPane] = React.useState<PreviewPane>("2d")
+  const [mobilePane, setMobilePane] = React.useState<MobilePane>("canvas")
+  const [levelMode, setLevelMode] = React.useState<ViewLevelMode>("all")
+  const [cutaway, setCutaway] = React.useState(true)
+  const [showLabels, setShowLabels] = React.useState(true)
+  const [unit, setUnit] = React.useState<AreaUnit>("sqft")
+  const [selection, setSelection] = React.useState<{ floorId: string | null; roomId: string | null }>({
+    floorId: null,
+    roomId: null,
+  })
+  const [elementSelection, setElementSelection] = React.useState<CanvasSelection | null>(null)
+  const [cameraRequest, setCameraRequest] = React.useState<{ preset: CameraPreset; seq: number } | null>(null)
+  const [focusRoom, setFocusRoom] = React.useState<{ floorId: string; roomId: string; seq: number } | null>(null)
+  const [diagnosticsOpen, setDiagnosticsOpen] = React.useState(false)
+
+  // Phase 4: Dialogs (AI, MCP, Blueprint PDF)
+  const [aiOpen, setAiOpen] = React.useState(false)
+  const [mcpOpen, setMcpOpen] = React.useState(false)
+  const [blueprintOpen, setBlueprintOpen] = React.useState(false)
+
+  const {
+    present: jsonText,
+    canUndo,
+    canRedo,
+    undoCount,
+    push: pushHistory,
+    undo: undoHistory,
+    redo: redoHistory,
+    reset: resetHistory,
+  } = usePlanHistory<string>("")
+
+  const hadErrorsRef = React.useRef(false)
+
+  React.useEffect(() => {
+    dirtyRef.current = dirty
+  }, [dirty])
+
+  React.useEffect(() => {
+    if (!dirty) return
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault()
+      e.returnValue = ""
+    }
+    window.addEventListener("beforeunload", onBeforeUnload)
+    return () => window.removeEventListener("beforeunload", onBeforeUnload)
+  }, [dirty])
+
+  const refreshAnalysis = (targetSlug: string) => {
+    api
+      .getProjectAnalysis(targetSlug)
+      .then((res) => setAnalysis(res))
+      .catch(() => null)
+  }
+
+  const hydrateFromServer = (data: ProjectRecord, opts?: { recordInUndo?: boolean; reset?: boolean }) => {
+    const formatted = JSON.stringify(data.plan_data, null, 2)
+    setProject(data)
+    setMeta({
+      title: data.title,
+      subtitle: data.subtitle,
+      bhkLabel: data.bhk_label,
+      location: data.location,
+      description: data.description,
+      status: data.status,
+    })
+    setParsedPlan(data.plan_data)
+    setSavedJsonText(formatted)
+    if (opts?.reset) {
+      resetHistory(formatted)
+    } else {
+      pushHistory(formatted, { record: opts?.recordInUndo ?? true })
+    }
+    setValidation(data.validation)
+    setSyntaxError(null)
+    setSchemaErrors([])
+    setDirty(false)
+    setExternalUpdate(null)
+    hadErrorsRef.current = !data.validation.valid
+    if (!data.validation.valid) setDiagnosticsOpen(true)
+    refreshAnalysis(data.slug)
+  }
+
+  const hydrateRef = React.useRef(hydrateFromServer)
+  React.useEffect(() => {
+    hydrateRef.current = hydrateFromServer
+  })
+
+  // Initial load
+  React.useEffect(() => {
+    let active = true
+    async function init() {
+      try {
+        const me = await api.getAuth()
+        if (!me.authenticated) {
+          router.replace("/admin/login")
+          return
+        }
+        const data = await api.getProject(slug)
+        if (!active) return
+        hydrateRef.current(data, { reset: true })
+        setSelection({ floorId: data.plan_data.floors[0]?.id ?? null, roomId: null })
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Could not load project")
+        router.replace("/admin")
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    init()
+    return () => {
+      active = false
+    }
+  }, [slug, router])
+
+  // Phase 2: Real-Time SSE Subscription (HTTP MCP + external stdio MCP SQLite watcher)
+  React.useEffect(() => {
+    if (loading || !slug) return
+    const es = new EventSource(api.getProjectEventsUrl(slug), { withCredentials: true })
+
+    es.onopen = () => {
+      setLiveConnected(true)
+    }
+    es.onerror = () => {
+      setLiveConnected(false)
+    }
+    es.addEventListener("connected", () => {
+      setLiveConnected(true)
+    })
+    es.addEventListener("plan_updated", (evt: MessageEvent) => {
+      let payload: { source?: string; updated_at?: string } = {}
+      try {
+        payload = JSON.parse(evt.data) as { source?: string; updated_at?: string }
+      } catch {
+        // ignore parse issue
+      }
+      const updatedAt = payload.updated_at ?? ""
+      if (updatedAt && lastLocalSaveAtRef.current && updatedAt === lastLocalSaveAtRef.current) {
+        return
+      }
+      const sourceLabel = payload.source === "mcp_stdio" ? "MCP (stdio)" : payload.source === "mcp" ? "MCP" : "external edit"
+
+      if (dirtyRef.current) {
+        setExternalUpdate({ source: sourceLabel, updatedAt })
+        toast.info(`Plan updated externally via ${sourceLabel}`)
+        return
+      }
+
+      api
+        .getProject(slug)
+        .then((fresh) => {
+          hydrateRef.current(fresh, { recordInUndo: true })
+          toast.success(`Synced live via ${sourceLabel} (Ctrl+Z to undo)`)
+        })
+        .catch(() => null)
+    })
+
+    return () => {
+      setLiveConnected(false)
+      es.close()
+    }
+  }, [slug, loading])
+
+  // Debounced parse + server-side validation for Visual, 2D Canvas, & JSON edits
+  React.useEffect(() => {
+    if (!jsonText.trim() || loading) return
+    let cancelled = false
+    const timer = window.setTimeout(async () => {
+      let candidate: ArchitecturalPlanDocument
+      try {
+        candidate = JSON.parse(jsonText) as ArchitecturalPlanDocument
+        if (cancelled) return
+        setSyntaxError(null)
+      } catch (err) {
+        if (cancelled) return
+        setSyntaxError(err instanceof Error ? err.message : "Invalid JSON")
+        setSchemaErrors([])
+        if (!hadErrorsRef.current) {
+          hadErrorsRef.current = true
+          setDiagnosticsOpen(true)
+        }
+        return
+      }
+
+      setValidating(true)
+      try {
+        const report = await api.validatePlan(candidate)
+        if (cancelled) return
+        setSchemaErrors([])
+        setValidation(report)
+        setParsedPlan(candidate)
+        const nowHasErr = report.error_count > 0
+        if (nowHasErr && !hadErrorsRef.current) {
+          setDiagnosticsOpen(true)
+        }
+        hadErrorsRef.current = nowHasErr
+      } catch (err) {
+        if (cancelled) return
+        if (err instanceof ApiError && err.schemaErrors && err.schemaErrors.length > 0) {
+          setSchemaErrors(err.schemaErrors)
+        } else {
+          setSchemaErrors([
+            { path: "", message: err instanceof Error ? err.message : "Schema validation failed" },
+          ])
+        }
+        if (!hadErrorsRef.current) {
+          hadErrorsRef.current = true
+          setDiagnosticsOpen(true)
+        }
+      } finally {
+        if (!cancelled) setValidating(false)
+      }
+    }, 280)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [jsonText, loading])
+
+  const applyPlanChange = (nextPlan: ArchitecturalPlanDocument, opts?: { coalesceKey?: string }) => {
+    const formatted = JSON.stringify(nextPlan, null, 2)
+    setParsedPlan(nextPlan)
+    setSyntaxError(null)
+    setSchemaErrors([])
+    pushHistory(formatted, opts)
+    setDirty(true)
+  }
+
+  const handleJsonChange = (nextText: string, opts?: { coalesceKey?: string }) => {
+    pushHistory(nextText, opts)
+    setDirty(true)
+  }
+
+  const handleUndo = () => {
+    const prevText = undoHistory()
+    if (!prevText) return
+    setDirty(true)
+    try {
+      const next = JSON.parse(prevText) as ArchitecturalPlanDocument
+      setParsedPlan(next)
+      setSyntaxError(null)
+      setSchemaErrors([])
+    } catch {
+      // let debounced validator report syntax if needed
+    }
+  }
+
+  const handleRedo = () => {
+    const nextText = redoHistory()
+    if (!nextText) return
+    setDirty(true)
+    try {
+      const next = JSON.parse(nextText) as ArchitecturalPlanDocument
+      setParsedPlan(next)
+      setSyntaxError(null)
+      setSchemaErrors([])
+    } catch {
+      // let debounced validator report syntax if needed
+    }
+  }
+
+  const errorSpaceIds = React.useMemo(() => {
+    const set = new Set<string>()
+    for (const issue of validation?.issues ?? []) {
+      if (issue.severity === "error" && issue.space_id) set.add(issue.space_id)
+    }
+    return set
+  }, [validation])
+
+  const handleSave = async (): Promise<boolean> => {
+    if (!project) return false
+    let candidate: ArchitecturalPlanDocument
+    try {
+      candidate = JSON.parse(jsonText) as ArchitecturalPlanDocument
+      setSyntaxError(null)
+    } catch (err) {
+      toast.error("Fix JSON syntax errors before saving")
+      setSyntaxError(err instanceof Error ? err.message : "Invalid JSON")
+      return false
+    }
+
+    setSaving(true)
+    try {
+      const updated = await api.updateProject(project.slug, {
+        title: meta.title.trim() || project.title,
+        subtitle: meta.subtitle.trim(),
+        bhk_label: meta.bhkLabel.trim() || project.bhk_label,
+        location: meta.location.trim(),
+        description: meta.description.trim(),
+        status: meta.status,
+        plan_data: candidate,
+      })
+      lastLocalSaveAtRef.current = updated.updated_at
+      const formatted = JSON.stringify(updated.plan_data, null, 2)
+      setProject(updated)
+      setParsedPlan(updated.plan_data)
+      setSavedJsonText(formatted)
+      pushHistory(formatted, { record: false })
+      setValidation(updated.validation)
+      setSchemaErrors([])
+      setDirty(false)
+      setExternalUpdate(null)
+      refreshAnalysis(updated.slug)
+      toast.success(
+        updated.status === "published"
+          ? "Validated & published live!"
+          : updated.validation.valid
+            ? "Draft saved (0 errors)"
+            : `Saved as draft (${updated.validation.error_count} error(s) remain)`
+      )
+      return true
+    } catch (err) {
+      if (err instanceof ApiError) {
+        if (err.validation) setValidation(err.validation)
+        if (err.schemaErrors) setSchemaErrors(err.schemaErrors)
+      }
+      toast.error(err instanceof Error ? err.message : "Failed to save project")
+      return false
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleLoadExternalUpdate = async () => {
+    if (!project) return
+    try {
+      const fresh = await api.getProject(project.slug)
+      hydrateFromServer(fresh, { recordInUndo: true })
+      toast.success("Loaded latest MCP changes (Ctrl+Z restores your previous draft)")
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not reload project")
+    }
+  }
+
+  // Keep latest shortcut handlers in a ref so the global keydown listener registers only once
+  const shortcutHandlersRef = React.useRef({
+    save: handleSave,
+    undo: handleUndo,
+    redo: handleRedo,
+    resetTool: () => setPlacementTool({ mode: "select" }),
+  })
+  React.useEffect(() => {
+    shortcutHandlersRef.current = {
+      save: handleSave,
+      undo: handleUndo,
+      redo: handleRedo,
+      resetTool: () => setPlacementTool({ mode: "select" }),
+    }
+  })
+
+  // Global keyboard shortcuts: Ctrl+S (save), Ctrl+Z / Ctrl+Shift+Z (undo/redo)
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return
+      const key = e.key.toLowerCase()
+      if (key === "s") {
+        e.preventDefault()
+        void shortcutHandlersRef.current.save()
+        return
+      }
+      if (isEditableInputTarget(e.target)) return
+      if (key === "z" && !e.shiftKey) {
+        e.preventDefault()
+        shortcutHandlersRef.current.undo()
+      } else if ((key === "z" && e.shiftKey) || key === "y") {
+        e.preventDefault()
+        shortcutHandlersRef.current.redo()
+      }
+    }
+    window.addEventListener("keydown", onKeyDown)
+    return () => window.removeEventListener("keydown", onKeyDown)
+  }, [])
+
+  const handleSelectIssue = (issue: ValidationIssue) => {
+    if (issue.floor_id) {
+      setSelection((prev) => ({
+        floorId: issue.floor_id!,
+        roomId: issue.space_id ?? prev.roomId,
+      }))
+      if (levelMode !== "all" && levelMode !== "exploded") {
+        setLevelMode(issue.floor_id)
+      }
+    }
+    if (issue.space_id && issue.floor_id) {
+      setFocusRoom((prev) => ({
+        floorId: issue.floor_id!,
+        roomId: issue.space_id!,
+        seq: (prev?.seq ?? 0) + 1,
+      }))
+    }
+    if (jsonSheetOpen) {
+      jsonRef.current?.jumpToPath(issue.json_path)
+    } else {
+      setRightInspectorOpen(true)
+      setRightTab("inspector")
+      visualRef.current?.focusIssue(issue)
+    }
+  }
+
+  const handleSelectRoom = (floorId: string, roomId: string) => {
+    setSelection({ floorId, roomId })
+    setElementSelection({ kind: "room", floorId, spaceId: roomId })
+    if (levelMode !== "all" && levelMode !== "exploded" && levelMode !== floorId) {
+      setLevelMode(floorId)
+    }
+    setFocusRoom((prev) => ({ floorId, roomId, seq: (prev?.seq ?? 0) + 1 }))
+    setRightInspectorOpen(true)
+    setRightTab("inspector")
+    visualRef.current?.focusSpace(floorId, roomId)
+    if (jsonSheetOpen) {
+      jsonRef.current?.jumpToSpace(roomId)
+    }
+  }
+
+  const handleSelectElement = (next: CanvasSelection | null) => {
+    setElementSelection(next)
+    if (!next) {
+      setSelection((prev) => ({ ...prev, roomId: null }))
+      visualRef.current?.clearSelection()
+      return
+    }
+    setSelection({
+      floorId: next.floorId,
+      roomId: next.kind === "room" ? next.spaceId : null,
+    })
+    if (levelMode !== "all" && levelMode !== "exploded" && levelMode !== next.floorId) {
+      setLevelMode(next.floorId)
+    }
+    setRightInspectorOpen(true)
+    setRightTab("inspector")
+    visualRef.current?.focusElement(next)
+    if (next.kind === "room") {
+      setFocusRoom((prev) => ({ floorId: next.floorId, roomId: next.spaceId, seq: (prev?.seq ?? 0) + 1 }))
+      if (jsonSheetOpen) {
+        jsonRef.current?.jumpToSpace(next.spaceId)
+      }
+    }
+  }
+
+  const handleCursorSpaceSync = (floorId: string, spaceId: string) => {
+    setSelection({ floorId, roomId: spaceId })
+  }
+
+  const handleValidateNow = async () => {
+    try {
+      const candidate = JSON.parse(jsonText) as ArchitecturalPlanDocument
+      setValidating(true)
+      const report = await api.validatePlan(candidate)
+      setValidation(report)
+      setParsedPlan(candidate)
+      setSyntaxError(null)
+      setSchemaErrors([])
+      if (report.valid) toast.success(`Valid plan (${report.warning_count} warning(s))`)
+      else toast.error(`${report.error_count} error(s), ${report.warning_count} warning(s)`)
+    } catch (err) {
+      if (err instanceof ApiError && err.schemaErrors) {
+        setSchemaErrors(err.schemaErrors)
+      }
+      toast.error(err instanceof Error ? err.message : "Validation failed")
+    } finally {
+      setValidating(false)
+    }
+  }
+
+  const traced = parsedPlan?.floors.some(floor => floor.traced)
+  const handleAutoFixAll = () => {
+    if (!parsedPlan || !validation || traced) return
+    const { plan: fixed, fixedCount } = autoFixAllIssues(parsedPlan, validation.issues)
+    if (fixedCount === 0) {
+      toast.info("No auto-fixable issues remaining")
+      return
+    }
+    applyPlanChange(fixed)
+    toast.success(`Applied ${fixedCount} quick-fix${fixedCount === 1 ? "" : "es"} (Ctrl+Z to undo)`)
+  }
+
+  const handleRevertToValid = () => {
+    if (!parsedPlan) return
+    const formatted = JSON.stringify(parsedPlan, null, 2)
+    pushHistory(formatted)
+    setSyntaxError(null)
+    setSchemaErrors([])
+    toast.success("Reverted JSON to last valid plan")
+  }
+
+  const handleChangePlacementTool = (next: PlacementTool) => {
+    setPlacementTool(next)
+    if (next.mode !== "select") {
+      if (previewPane === "3d" || previewPane === "areas") {
+        setPreviewPane("2d")
+      }
+      setMobilePane("canvas")
+    }
+  }
+
+  const handleAutoGenerateColumns = async () => {
+    if (!parsedPlan || !project) return
+    if (!dirty) {
+      try {
+        const updated = await api.autoGenerateColumns(project.slug)
+        lastLocalSaveAtRef.current = updated.updated_at
+        hydrateFromServer(updated, { recordInUndo: true })
+        const totalCols = updated.plan_data.floors.reduce(
+          (sum, f) => sum + f.built_up_area.columns.length,
+          0
+        )
+        toast.success(`Generated ${totalCols} RCC columns across ${updated.plan_data.floors.length} floor(s)`)
+        return
+      } catch {
+        // fallback to local generation
+      }
+    }
+    const nextPlan: ArchitecturalPlanDocument = {
+      ...parsedPlan,
+      floors: parsedPlan.floors.map((f) => ({
+        ...f,
+        built_up_area: {
+          ...f.built_up_area,
+          columns: generateColumnGridForFloor(f),
+        },
+      })),
+    }
+    const totalCols = nextPlan.floors.reduce((sum, f) => sum + f.built_up_area.columns.length, 0)
+    applyPlanChange(nextPlan)
+    toast.success(`Generated ${totalCols} RCC columns (Ctrl+Z to undo)`)
+  }
+
+  const handleExportDxf = async () => {
+    if (!project) return
+    if (dirty && !hasBlockingJsonIssue) {
+      const ok = await handleSave()
+      if (!ok) return
+    }
+    const url = api.getDxfExportUrl(project.slug)
+    const a = document.createElement("a")
+    a.href = url
+    a.download = `${project.slug}.dxf`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    toast.success(`Exported layered AutoCAD ${project.slug}.dxf`)
+  }
+
+  const updateBrandingField = (field: keyof BrandingConfig, value: string) => {
+    if (!parsedPlan) return
+    const current: BrandingConfig = parsedPlan.branding ?? {}
+    applyPlanChange(
+      {
+        ...parsedPlan,
+        branding: {
+          ...current,
+          [field]: value || null,
+        },
+      },
+      { coalesceKey: `branding-${field}` }
+    )
+  }
+
+  const handleClearSelection = () => {
+    setSelection((prev) => ({ ...prev, roomId: null }))
+    setElementSelection(null)
+    visualRef.current?.clearSelection()
+  }
+
+  const handleResetViewAndSelection = () => {
+    handleClearSelection()
+    setPlacementTool({ mode: "select" })
+    setLeftRailOpen(true)
+    setRightInspectorOpen(true)
+    setCameraRequest((prev) => ({ preset: "reset", seq: (prev?.seq ?? 0) + 1 }))
+    setResetMenuOpen(false)
+    toast.success("Cleared selection & reset studio view")
+  }
+
+  const handleResetUnsavedChanges = () => {
+    if (!savedJsonText) return
+    try {
+      const savedDoc = JSON.parse(savedJsonText) as ArchitecturalPlanDocument
+      setParsedPlan(savedDoc)
+      pushHistory(savedJsonText)
+      setSyntaxError(null)
+      setSchemaErrors([])
+      setDirty(false)
+      setExternalUpdate(null)
+      handleClearSelection()
+      setPlacementTool({ mode: "select" })
+      setResetMenuOpen(false)
+      toast.success("Reverted all unsaved edits back to last saved plan")
+    } catch {
+      toast.error("Could not restore last saved plan")
+    }
+  }
+
+  const handleClearCurrentFloor = () => {
+    if (!parsedPlan) return
+    const floor = parsedPlan.floors[
+      levelMode !== "all" && levelMode !== "exploded"
+        ? Math.max(0, parsedPlan.floors.findIndex((f) => f.id === levelMode))
+        : selection.floorId
+          ? Math.max(0, parsedPlan.floors.findIndex((f) => f.id === selection.floorId))
+          : 0
+    ] ?? parsedPlan.floors[0]
+    if (!floor) return
+    handleClearSelection()
+    applyPlanChange(clearFloorSpaces(parsedPlan, floor.id))
+    setResetMenuOpen(false)
+    toast.success(`Cleared ${floor.name} (Ctrl+Z to undo)`)
+  }
+
+  const handleResetEmptyPlot = () => {
+    if (!parsedPlan) return
+    handleClearSelection()
+    setPlacementTool({ mode: "select" })
+    applyPlanChange(resetPlanToEmptyPlot(parsedPlan))
+    setResetMenuOpen(false)
+    toast.success("Reset all floors to clean empty plot (Ctrl+Z to undo)")
+  }
+
+  const handleRotateBuilding = (direction: "cw" | "ccw") => {
+    if (!parsedPlan) return
+    const rotated = rotatePlan90(parsedPlan, direction)
+    handleClearSelection()
+    applyPlanChange(rotated)
+    toast.success(
+      `Rotated building 90° ${direction.toUpperCase()} — now ${rotated.plot.facing}-Facing (True North stays top)`
+    )
+  }
+
+  const handleChatProjectUpdated = (updated: ProjectRecord) => {
+    lastLocalSaveAtRef.current = updated.updated_at
+    handleClearSelection()
+    hydrateFromServer(updated, { recordInUndo: true })
+  }
+
+  if (loading || !project || !parsedPlan) {
+    return (
+      <div className="flex h-svh items-center justify-center">
+        <Spinner />
+      </div>
+    )
+  }
+
+  const active2dFloorIdx =
+    levelMode !== "all" && levelMode !== "exploded"
+      ? Math.max(0, parsedPlan.floors.findIndex((f) => f.id === levelMode))
+      : selection.floorId
+        ? Math.max(0, parsedPlan.floors.findIndex((f) => f.id === selection.floorId))
+        : 0
+
+  const active2dFloor = parsedPlan.floors[active2dFloorIdx] ?? parsedPlan.floors[0]
+  const detectedZoneCount = active2dFloor ? detectEnclosedWallZones(active2dFloor).length : 0
+
+  const handleGenerateOuterWalls = () => {
+    if (!active2dFloor) return
+    const outerWalls = createOuterWallsFromFootprint(active2dFloor)
+    const nextPlan: ArchitecturalPlanDocument = {
+      ...parsedPlan,
+      floors: parsedPlan.floors.map((f, idx) =>
+        idx === active2dFloorIdx
+          ? {
+              ...f,
+              built_up_area: {
+                ...f.built_up_area,
+                custom_walls: [...f.built_up_area.custom_walls, ...outerWalls],
+              },
+            }
+          : f
+      ),
+    }
+    applyPlanChange(nextPlan)
+    toast.success(
+      `Created 4 outer walls on ${active2dFloor.name} — draw interior partition walls, then click "+ Map Room"!`
+    )
+  }
+
+  const errors = validation?.issues.filter((i) => i.severity === "error") ?? []
+  const warnings = validation?.issues.filter((i) => i.severity === "warning") ?? []
+  const totalErrorCount = errors.length + schemaErrors.length
+  const hasBlockingJsonIssue = Boolean(syntaxError || schemaErrors.length > 0)
+  const publishBlocked =
+    meta.status === "published" && (hasBlockingJsonIssue || Boolean(validation && !validation.valid))
+
+  const fixableCount = (validation?.issues ?? []).filter(
+    (issue) => issue.code !== "DOOR_ON_PARAPET" && getQuickFixesForIssue(parsedPlan, issue).length > 0
+  ).length
+
+  const branding = parsedPlan.branding ?? {}
+
+  return (
+    <div className="flex h-svh flex-col overflow-hidden bg-background">
+      {/* Studio Top Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b bg-background px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <Button variant="ghost" size="icon-sm" render={<Link href="/admin" />} nativeButton={false} aria-label="Back to admin">
+            <ArrowLeftIcon />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="hidden lg:inline-flex"
+            onClick={() => setLeftRailOpen((o) => !o)}
+            title={leftRailOpen ? "Collapse Place Tools" : "Show Place Tools"}
+            aria-label="Toggle Place Tools panel"
+          >
+            {leftRailOpen ? <PanelLeftCloseIcon /> : <PanelLeftOpenIcon />}
+          </Button>
+          <Separator orientation="vertical" className="h-5" />
+          <Input
+            value={meta.title}
+            onChange={(e) => { setMeta((m) => ({ ...m, title: e.target.value })); setDirty(true) }}
+            className="h-8 w-36 text-sm font-semibold sm:w-48"
+            aria-label="Project title"
+          />
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => setMetaOpen(true)}
+            title="Project details & White-Label Builder Branding"
+            aria-label="Edit project details and branding"
+          >
+            <FileTextIcon />
+          </Button>
+          <div className="flex items-center gap-0.5">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={!canUndo}
+              onClick={handleUndo}
+              title={`Undo (Ctrl+Z)${undoCount ? ` · ${undoCount} step(s)` : ""}`}
+              aria-label="Undo"
+            >
+              <Undo2Icon />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              disabled={!canRedo}
+              onClick={handleRedo}
+              title="Redo (Ctrl+Shift+Z)"
+              aria-label="Redo"
+            >
+              <Redo2Icon />
+            </Button>
+
+            {/* Reset Menu */}
+            <Popover open={resetMenuOpen} onOpenChange={setResetMenuOpen}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    title="Reset plan, clear floor, revert unsaved edits, or reset view"
+                  />
+                }
+              >
+                <RotateCcwIcon data-icon="inline-start" />
+                <span className="hidden sm:inline">Reset</span>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-60 p-1.5">
+                <div className="mb-1 px-2 py-1 text-[11px] font-semibold text-muted-foreground">
+                  Reset Options
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start text-xs"
+                    disabled={!dirty}
+                    onClick={handleResetUnsavedChanges}
+                  >
+                    Revert Unsaved Changes
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start text-xs"
+                    onClick={handleResetViewAndSelection}
+                  >
+                    Clear Selection &amp; Reset View
+                  </Button>
+                  <Separator className="my-1" />
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start text-xs text-amber-700 hover:text-amber-800 dark:text-amber-400"
+                    onClick={handleClearCurrentFloor}
+                  >
+                    Clear {active2dFloor?.name ?? "Current Floor"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="justify-start text-xs text-destructive hover:text-destructive"
+                    onClick={handleResetEmptyPlot}
+                  >
+                    Reset All Floors to Empty Plot
+                  </Button>
+                </div>
+              </PopoverContent>
+            </Popover>
+          </div>
+          {dirty ? (
+            <Badge variant="outline" className="hidden xl:inline-flex">Unsaved</Badge>
+          ) : (
+            <Badge variant="secondary" className="hidden xl:inline-flex">Saved</Badge>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Mobile 3-zone switcher */}
+          <ToggleGroup
+            value={[mobilePane]}
+            onValueChange={(v) => { const next = v[0] as MobilePane | undefined; if (next) setMobilePane(next) }}
+            variant="outline"
+            size="sm"
+            className="flex lg:hidden"
+          >
+            <ToggleGroupItem value="tools">Tools</ToggleGroupItem>
+            <ToggleGroupItem value="canvas">Canvas</ToggleGroupItem>
+            <ToggleGroupItem value="inspector">Inspect</ToggleGroupItem>
+          </ToggleGroup>
+
+          {/* Viewport mode */}
+          <ToggleGroup
+            value={[previewPane]}
+            onValueChange={(v) => { const next = v[0] as PreviewPane | undefined; if (next) setPreviewPane(next) }}
+            variant="outline"
+            size="sm"
+          >
+            <ToggleGroupItem value="2d"><LayersIcon data-icon="inline-start" />2D</ToggleGroupItem>
+            <ToggleGroupItem value="3d"><BoxIcon data-icon="inline-start" />3D</ToggleGroupItem>
+            <ToggleGroupItem value="split" className="hidden md:inline-flex">2D+3D</ToggleGroupItem>
+            <ToggleGroupItem value="areas">Areas</ToggleGroupItem>
+          </ToggleGroup>
+
+          {/* AI Architect Chat Side Panel Button */}
+          <Button
+            variant={rightInspectorOpen && rightTab === "chat" ? "default" : "outline"}
+            size="sm"
+            onClick={() => {
+              if (rightInspectorOpen && rightTab === "chat") {
+                setRightTab("inspector")
+              } else {
+                setRightInspectorOpen(true)
+                setRightTab("chat")
+                setMobilePane("inspector")
+              }
+            }}
+            title="Open Pydantic AI Harness Architect Chatbot"
+          >
+            <BotIcon data-icon="inline-start" />
+            <span className="hidden sm:inline">AI Chat</span>
+          </Button>
+
+          {/* MCP Connect with live SSE status dot */}
+          <Button variant="outline" size="sm" onClick={() => setMcpOpen(true)} title="Connect Claude / Cursor / AI Agent via MCP">
+            <span
+              className={cn(
+                "mr-1 inline-block size-2 rounded-full",
+                liveConnected ? "bg-emerald-500 shadow-[0_0_6px_#10b981]" : "bg-slate-400"
+              )}
+            />
+            <PlugZapIcon data-icon="inline-start" />
+            <span className="hidden md:inline">MCP</span>
+          </Button>
+
+          {/* Built-in OpenRouter AI One-Shot Generator */}
+          {traced ? <span className="text-xs font-medium">Traced drawing</span> : (
+          <Button variant="outline" size="sm" onClick={() => setAiOpen(true)} title="One-shot AI layout generator">
+            <SparklesIcon data-icon="inline-start" />
+            <span className="hidden 2xl:inline">Generate</span>
+          </Button>
+          )}
+
+          {/* Builder Deliverables: Blueprint PDF & AutoCAD DXF */}
+          <Button variant="outline" size="sm" onClick={() => setBlueprintOpen(true)} title="Printable Blueprint PDF, Area Schedule, Vastu & Cost Sheet">
+            <PrinterIcon data-icon="inline-start" />
+            <span className="hidden xl:inline">PDF</span>
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleExportDxf} title="Download layered AutoCAD .DXF">
+            <DownloadIcon data-icon="inline-start" />
+            <span className="hidden xl:inline">DXF</span>
+          </Button>
+
+          {/* Slide-over Developer JSON Sheet */}
+          <Button
+            variant={hasBlockingJsonIssue ? "destructive" : "outline"}
+            size="sm"
+            onClick={() => setJsonSheetOpen(true)}
+            title="Open Developer JSON Studio"
+          >
+            <Code2Icon data-icon="inline-start" />
+            <span className="hidden xl:inline">JSON</span>
+          </Button>
+
+          <div className="hidden items-center gap-1.5 rounded-md border px-2 py-1 text-xs 2xl:flex">
+            <Switch
+              checked={meta.status === "published"}
+              onCheckedChange={(checked) => {
+                setMeta((m) => ({ ...m, status: checked ? "published" : "draft" }))
+                setDirty(true)
+              }}
+              aria-label="Published status"
+            />
+            <span>{meta.status === "published" ? "Live" : "Draft"}</span>
+          </div>
+
+          <Button variant="outline" size="sm" render={<Link href={`/view/${project.slug}`} target="_blank" />} nativeButton={false} title="Open Customer Read-Only View">
+            <EyeIcon data-icon="inline-start" />
+            <span className="hidden 2xl:inline">View</span>
+          </Button>
+
+          <Button size="sm" onClick={handleSave} disabled={saving || publishBlocked} title={publishBlocked ? "Fix validation errors or switch to Draft to save" : "Save (Ctrl+S)"}>
+            {saving ? <Spinner data-icon="inline-start" /> : <SaveIcon data-icon="inline-start" />}
+            {publishBlocked ? "Fix to Publish" : "Save"}
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="hidden lg:inline-flex"
+            onClick={() => setRightInspectorOpen((o) => !o)}
+            title={rightInspectorOpen ? "Collapse Inspector" : "Show Inspector"}
+            aria-label="Toggle Inspector panel"
+          >
+            {rightInspectorOpen ? <PanelRightCloseIcon /> : <PanelRightOpenIcon />}
+          </Button>
+        </div>
+      </header>
+
+      {/* External MCP Conflict Banner (when dirty local changes exist) */}
+      {externalUpdate ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-amber-50 px-3 py-1.5 text-xs text-amber-950 dark:bg-amber-950/40 dark:text-amber-100">
+          <div className="flex items-center gap-2">
+            <PlugZapIcon className="size-3.5 text-amber-600" />
+            <span>
+              Updated externally via <strong>{externalUpdate.source}</strong> while you have unsaved edits.
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <Button size="xs" variant="default" onClick={handleLoadExternalUpdate}>
+              Load MCP Changes
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setExternalUpdate(null)}>
+              Keep Local
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Main 3-Zone CAD-Lite Studio */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* ZONE 1 (Left): Enter Values -> Place on 2D Tool Rail */}
+        <aside
+          className={cn(
+            "min-h-0 shrink-0",
+            mobilePane === "tools" ? "flex w-full flex-col lg:w-64" : "hidden",
+            leftRailOpen ? "lg:flex lg:w-64 lg:flex-col" : "lg:hidden"
+          )}
+        >
+          <PlaceToolPanel
+            tool={placementTool}
+            onChangeTool={handleChangePlacementTool}
+            defaultWallHeightFt={active2dFloor?.default_wall_height_ft ?? 10}
+            defaultExteriorWallIn={active2dFloor?.default_exterior_wall_thickness_in ?? 9}
+            detectedZoneCount={detectedZoneCount}
+            onGenerateOuterWalls={handleGenerateOuterWalls}
+            onAutoGenerateColumns={handleAutoGenerateColumns}
+            onOpenAI={traced ? undefined : () => setAiOpen(true)}
+            onOpenMCP={() => setMcpOpen(true)}
+          />
+        </aside>
+
+        {/* ZONE 2 (Center Hero): Interactive 2D Blueprint + Automatic Live 3D / Areas */}
+        <main
+          className={cn(
+            "relative flex min-h-0 min-w-0 flex-1 flex-col",
+            mobilePane === "canvas" ? "flex" : "hidden lg:flex"
+          )}
+        >
+          {/* Canvas Toolbar */}
+          <div className="flex flex-wrap items-center justify-between gap-1.5 border-b bg-muted/20 px-3 py-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <ToggleGroup
+                value={[levelMode]}
+                onValueChange={(v) => {
+                  if (!v[0]) return
+                  setLevelMode(v[0])
+                  if (v[0] !== "all" && v[0] !== "exploded") {
+                    setSelection((prev) => ({ ...prev, floorId: v[0] }))
+                    visualRef.current?.focusFloor(v[0])
+                  }
+                }}
+                variant="outline"
+                size="sm"
+              >
+                <ToggleGroupItem value="all">All</ToggleGroupItem>
+                {parsedPlan.floors.map((floor) => (
+                  <ToggleGroupItem key={floor.id} value={floor.id}>
+                    {floor.level_index === 0 ? "Ground" : floor.level_index === 1 ? "First" : floor.name}
+                  </ToggleGroupItem>
+                ))}
+                {parsedPlan.floors.length > 1 ? <ToggleGroupItem value="exploded">Exploded</ToggleGroupItem> : null}
+              </ToggleGroup>
+
+              {/* Quick Overall Size / Total Area Editor Popover */}
+              <Popover open={sizePopoverOpen} onOpenChange={setSizePopoverOpen}>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      className="tabular-nums"
+                      title="Edit overall plot size, total area (sq.ft), built-up footprint, wall height & thickness"
+                    />
+                  }
+                >
+                  <RulerIcon data-icon="inline-start" />
+                  <span>
+                    {parsedPlan.plot.width_ft}&apos;×{parsedPlan.plot.length_ft}&apos; ·{" "}
+                    {formatArea(parsedPlan.plot.width_ft * parsedPlan.plot.length_ft, unit)}
+                  </span>
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-76 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-semibold">Overall Plot &amp; Building Size</span>
+                    <Badge variant="secondary" className="text-[10px] tabular-nums">
+                      {parsedPlan.plot.facing}-Facing
+                    </Badge>
+                  </div>
+                  <FieldGroup>
+                    <Field>
+                      <FieldLabel className="text-[11px]">Total Plot Area (sq.ft)</FieldLabel>
+                      <NumberInput
+                        className="h-8"
+                        value={roundTenth(parsedPlan.plot.width_ft * parsedPlan.plot.length_ft)}
+                        min={100}
+                        max={90000}
+                        step={100}
+                        unit="ft²"
+                        stepper
+                        onChange={(v) =>
+                          v != null &&
+                          applyPlanChange(updatePlotTotalArea(parsedPlan, v), {
+                            coalesceKey: "quick-plot-area",
+                          })
+                        }
+                      />
+                    </Field>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Field>
+                        <FieldLabel className="text-[11px]">Plot Width (ft)</FieldLabel>
+                        <NumberInput
+                          className="h-8"
+                          value={parsedPlan.plot.width_ft}
+                          min={10}
+                          max={300}
+                          step={1}
+                          unit="ft"
+                          onChange={(v) =>
+                            v != null &&
+                            applyPlanChange(updatePlotSmart(parsedPlan, { width_ft: v }), {
+                              coalesceKey: "quick-plot-w",
+                            })
+                          }
+                        />
+                      </Field>
+                      <Field>
+                        <FieldLabel className="text-[11px]">Plot Length (ft)</FieldLabel>
+                        <NumberInput
+                          className="h-8"
+                          value={parsedPlan.plot.length_ft}
+                          min={10}
+                          max={300}
+                          step={1}
+                          unit="ft"
+                          onChange={(v) =>
+                            v != null &&
+                            applyPlanChange(updatePlotSmart(parsedPlan, { length_ft: v }), {
+                              coalesceKey: "quick-plot-l",
+                            })
+                          }
+                        />
+                      </Field>
+                    </div>
+                    {active2dFloor ? (
+                      <>
+                        <div className="grid grid-cols-2 gap-2">
+                          <Field>
+                            <FieldLabel className="text-[11px]">Built-up W (ft)</FieldLabel>
+                            <NumberInput
+                              className="h-8"
+                              value={active2dFloor.built_up_area.footprint.width_ft}
+                              min={4}
+                              max={parsedPlan.plot.width_ft}
+                              step={0.5}
+                              unit="ft"
+                              onChange={(v) =>
+                                v != null &&
+                                applyPlanChange(
+                                  updateOverallBuiltUpSize(
+                                    parsedPlan,
+                                    v,
+                                    active2dFloor.built_up_area.footprint.length_ft
+                                  ),
+                                  { coalesceKey: "quick-bu-w" }
+                                )
+                              }
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel className="text-[11px]">Built-up L (ft)</FieldLabel>
+                            <NumberInput
+                              className="h-8"
+                              value={active2dFloor.built_up_area.footprint.length_ft}
+                              min={4}
+                              max={parsedPlan.plot.length_ft}
+                              step={0.5}
+                              unit="ft"
+                              onChange={(v) =>
+                                v != null &&
+                                applyPlanChange(
+                                  updateOverallBuiltUpSize(
+                                    parsedPlan,
+                                    active2dFloor.built_up_area.footprint.width_ft,
+                                    v
+                                  ),
+                                  { coalesceKey: "quick-bu-l" }
+                                )
+                              }
+                            />
+                          </Field>
+                        </div>
+                        <div className="grid grid-cols-2 gap-2">
+                          <Field>
+                            <FieldLabel className="text-[11px]">Wall Height (ft)</FieldLabel>
+                            <NumberInput
+                              className="h-8"
+                              value={active2dFloor.default_wall_height_ft}
+                              min={7}
+                              max={25}
+                              step={0.5}
+                              unit="ft"
+                              onChange={(v) =>
+                                v != null &&
+                                applyPlanChange(
+                                  {
+                                    ...parsedPlan,
+                                    floors: parsedPlan.floors.map((f) => ({
+                                      ...f,
+                                      default_wall_height_ft: v,
+                                    })),
+                                  },
+                                  { coalesceKey: "quick-wh" }
+                                )
+                              }
+                            />
+                          </Field>
+                          <Field>
+                            <FieldLabel className="text-[11px]">Ext. Wall (in)</FieldLabel>
+                            <NumberInput
+                              className="h-8"
+                              value={active2dFloor.default_exterior_wall_thickness_in ?? 9}
+                              min={3}
+                              max={24}
+                              step={0.5}
+                              unit="in"
+                              onChange={(v) =>
+                                v != null &&
+                                applyPlanChange(
+                                  {
+                                    ...parsedPlan,
+                                    floors: parsedPlan.floors.map((f) => ({
+                                      ...f,
+                                      default_exterior_wall_thickness_in: v,
+                                    })),
+                                  },
+                                  { coalesceKey: "quick-wt" }
+                                )
+                              }
+                            />
+                          </Field>
+                        </div>
+                      </>
+                    ) : null}
+                  </FieldGroup>
+                </PopoverContent>
+              </Popover>
+
+              {/* Rotate Building Model (keeps True North fixed properly at Top / -Z) */}
+              <div className="flex items-center rounded-md border bg-background">
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => handleRotateBuilding("ccw")}
+                  title="Rotate building 90° counter-clockwise (keeps True North at top)"
+                  aria-label="Rotate building 90 degrees counter-clockwise"
+                >
+                  <RotateCcwIcon />
+                </Button>
+                <span className="px-1 text-[10px] font-medium text-muted-foreground select-none">
+                  {parsedPlan.plot.facing}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  onClick={() => handleRotateBuilding("cw")}
+                  title="Rotate building 90° clockwise (keeps True North at top)"
+                  aria-label="Rotate building 90 degrees clockwise"
+                >
+                  <RotateCwIcon />
+                </Button>
+              </div>
+
+              {hasBlockingJsonIssue ? (
+                <Badge variant="outline" className="border-amber-500/60 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-400">
+                  Preview paused (fix JSON)
+                </Badge>
+              ) : null}
+
+              {analysis ? (
+                <button
+                  type="button"
+                  onClick={() => setBlueprintOpen(true)}
+                  className="hidden items-center gap-1.5 rounded-md border bg-background px-2 py-0.5 text-[11px] hover:bg-muted xl:inline-flex"
+                  title="Open Vastu Scorecard & Turnkey Cost Estimator"
+                >
+                  <CompassIcon className="size-3 text-primary" />
+                  <span className="font-semibold">Vastu {analysis.vastu.grade}</span>
+                  <span className="text-muted-foreground tabular-nums">({analysis.vastu.score})</span>
+                  {analysis.cost_tiers[0] ? (
+                    <span className="border-l pl-1.5 text-muted-foreground tabular-nums">
+                      ~₹{analysis.cost_tiers[0].estimated_lakhs}L
+                    </span>
+                  ) : null}
+                </button>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-1">
+              <Button variant={cutaway ? "secondary" : "ghost"} size="xs" onClick={() => setCutaway((c) => !c)}>Cutaway</Button>
+              <Button variant={showLabels ? "secondary" : "ghost"} size="xs" onClick={() => setShowLabels((l) => !l)}>sq.ft</Button>
+              <ToggleGroup
+                value={[unit]}
+                onValueChange={(v) => { const next = v[0] as AreaUnit | undefined; if (next) setUnit(next) }}
+                variant="outline"
+                size="sm"
+                className="hidden sm:flex"
+              >
+                <ToggleGroupItem value="sqft">ft²</ToggleGroupItem>
+                <ToggleGroupItem value="sqyd">yd²</ToggleGroupItem>
+                <ToggleGroupItem value="sqm">m²</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+          </div>
+
+          {/* Canvas Body */}
+          <div
+            className={cn(
+              "grid min-h-0 flex-1",
+              previewPane === "split" ? "grid-cols-1 grid-rows-2 xl:grid-cols-2 xl:grid-rows-1" : "grid-cols-1"
+            )}
+          >
+            {previewPane === "areas" ? (
+              <ScrollArea className="h-full">
+                <div className="p-4">
+                  <AreaInspector
+                    plan={parsedPlan}
+                    unit={unit}
+                    selectedRoomId={selection.roomId}
+                    errorSpaceIds={errorSpaceIds}
+                    activeFloorId={levelMode === "all" || levelMode === "exploded" ? null : levelMode}
+                    onSelectRoom={handleSelectRoom}
+                  />
+                </div>
+              </ScrollArea>
+            ) : (
+              <>
+                {previewPane !== "3d" ? (
+                  <div className={cn("relative min-h-0", previewPane === "split" && "border-b xl:border-r xl:border-b-0")}>
+                    <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 rounded-md border bg-background/95 px-2 py-1 text-[11px] font-medium shadow-sm backdrop-blur-sm">
+                      <span>2D · {active2dFloor?.name}</span>
+                      <Badge variant={placementTool.mode === "select" ? "secondary" : "default"} className="px-1.5 py-0 text-[9px] capitalize">
+                        {placementTool.mode === "select"
+                          ? "Select / Inspect"
+                          : placementTool.mode === "map_room"
+                            ? "Map Room"
+                            : `Place ${placementTool.mode}`}
+                      </Badge>
+                      {placementTool.mode !== "select" ? (
+                        <button
+                          type="button"
+                          onClick={() => setPlacementTool({ mode: "select" })}
+                          className="rounded border bg-background px-1.5 py-0 text-[10px] font-semibold text-primary transition-colors hover:bg-primary/10"
+                          title="Switch back to Select / Edit mode (Esc or V)"
+                        >
+                          Select / Inspect (Esc)
+                        </button>
+                      ) : null}
+                    </div>
+                    <FloorPlan2D
+                      plan={parsedPlan}
+                      floorIndex={active2dFloorIdx}
+                      unit={unit}
+                      selectedRoomId={selection.roomId}
+                      selection={elementSelection}
+                      errorSpaceIds={errorSpaceIds}
+                      editable={!hasBlockingJsonIssue}
+                      placementTool={placementTool}
+                      onUpdatePlacementTool={setPlacementTool}
+                      onPlanChange={applyPlanChange}
+                      onSelectRoom={handleSelectRoom}
+                      onSelectElement={handleSelectElement}
+                      onDeselect={handleClearSelection}
+                    />
+                  </div>
+                ) : null}
+                {previewPane !== "2d" ? (
+                  <div className="relative min-h-0">
+                    <FloorPlan3D
+                      plan={parsedPlan}
+                      levelMode={levelMode}
+                      cutaway={cutaway}
+                      showLabels={showLabels}
+                      unit={unit}
+                      selectedRoomId={selection.roomId}
+                      errorSpaceIds={errorSpaceIds}
+                      cameraRequest={cameraRequest}
+                      focusRoom={focusRoom}
+                      onSelectRoom={handleSelectRoom}
+                    />
+                  </div>
+                ) : null}
+              </>
+            )}
+          </div>
+        </main>
+
+        {/* ZONE 3 (Right): Contextual Inspector + Pydantic AI Harness Chatbot */}
+        <aside
+          className={cn(
+            "min-h-0 shrink-0 flex-col border-l bg-background",
+            mobilePane === "inspector" ? "flex w-full lg:w-96" : "hidden",
+            rightInspectorOpen ? "lg:flex lg:w-88 xl:w-96" : "lg:hidden"
+          )}
+        >
+          {/* Right Panel Mode Switcher: Inspector | AI Chat */}
+          <div className="flex items-center justify-between gap-2 border-b bg-muted/25 px-2.5 py-1.5">
+            <ToggleGroup
+              value={[rightTab]}
+              onValueChange={(v) => {
+                const next = v[0] as RightSidebarTab | undefined
+                if (next) setRightTab(next)
+              }}
+              variant="outline"
+              size="sm"
+            >
+              <ToggleGroupItem value="inspector">
+                <SlidersHorizontalIcon data-icon="inline-start" />
+                Inspector
+              </ToggleGroupItem>
+              <ToggleGroupItem value="chat">
+                <BotIcon data-icon="inline-start" />
+                AI Chat
+              </ToggleGroupItem>
+            </ToggleGroup>
+
+            <button
+              type="button"
+              onClick={() => {
+                setRightTab("inspector")
+                setDiagnosticsOpen((o) => !o)
+              }}
+              className="flex items-center gap-1.5 rounded-md text-xs transition-opacity hover:opacity-80"
+              title="Toggle plan checks"
+            >
+              {validating ? (
+                <Badge variant="outline" className="gap-1"><Spinner className="size-3" />Checking</Badge>
+              ) : syntaxError ? (
+                <Badge variant="destructive">Syntax Error</Badge>
+              ) : totalErrorCount > 0 ? (
+                <Badge variant="destructive">{totalErrorCount} Error{totalErrorCount === 1 ? "" : "s"}</Badge>
+              ) : (
+                <Badge variant="secondary"><CheckCircle2Icon data-icon="inline-start" />Valid</Badge>
+              )}
+              {warnings.length > 0 ? (
+                <Badge variant="outline">{warnings.length} Warn{warnings.length === 1 ? "" : "s"}</Badge>
+              ) : null}
+            </button>
+          </div>
+
+          {/* Tab A: Pydantic AI Harness Chat Sidebar (kept mounted so conversation persists) */}
+          <div className={cn("min-h-0 flex-1 flex-col", rightTab === "chat" ? "flex" : "hidden")}>
+            <AIChatPanel
+              slug={project.slug}
+              currentPlan={parsedPlan}
+              dirty={dirty}
+              onProjectUpdated={handleChatProjectUpdated}
+            />
+          </div>
+
+          {/* Tab B: Visual Plan Inspector */}
+          <div className={cn("min-h-0 flex-1", rightTab === "inspector" ? "block" : "hidden")}>
+            <VisualPlanEditor
+              ref={visualRef}
+              plan={parsedPlan}
+              unit={unit}
+              selection={elementSelection}
+              errorSpaceIds={errorSpaceIds}
+              onChange={applyPlanChange}
+              onSelectSpace={(fid, sid) => {
+                setSelection({ floorId: fid, roomId: sid })
+                setElementSelection({ kind: "room", floorId: fid, spaceId: sid })
+                setFocusRoom((prev) => ({ floorId: fid, roomId: sid, seq: (prev?.seq ?? 0) + 1 }))
+              }}
+              onSelectElement={handleSelectElement}
+              onDeselectSpace={handleClearSelection}
+              onActiveFloorChange={(fid) => {
+                if (!fid) return
+                setSelection((prev) => ({ ...prev, floorId: fid }))
+                setElementSelection(null)
+                if (levelMode !== "all" && levelMode !== "exploded") {
+                  setLevelMode(fid)
+                }
+              }}
+            />
+          </div>
+
+          {/* Shared Collapsible Validation Engine Diagnostics Panel with 1-Click Quick-Fixes */}
+          <div className={cn("shrink-0 flex-col border-t bg-muted/15", rightTab === "inspector" ? "flex" : "hidden", diagnosticsOpen ? "h-56" : "h-auto")}>
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setDiagnosticsOpen((o) => !o)}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
+                {syntaxError || totalErrorCount > 0 ? (
+                  <XCircleIcon className="size-3.5 shrink-0 text-destructive" />
+                ) : warnings.length > 0 ? (
+                  <AlertTriangleIcon className="size-3.5 shrink-0 text-amber-600" />
+                ) : (
+                  <CheckCircle2Icon className="size-3.5 shrink-0 text-emerald-600" />
+                )}
+                <span className="truncate font-medium">
+                  {syntaxError
+                    ? "JSON syntax error"
+                    : schemaErrors.length > 0
+                      ? `${schemaErrors.length} schema error${schemaErrors.length === 1 ? "" : "s"}`
+                      : errors.length > 0
+                        ? `${errors.length} error${errors.length === 1 ? "" : "s"}${warnings.length > 0 ? ` · ${warnings.length} warn` : ""}`
+                        : warnings.length > 0
+                          ? `Valid · ${warnings.length} warning${warnings.length === 1 ? "" : "s"}`
+                          : "All checks passed"}
+                </span>
+              </button>
+
+              <div className="flex shrink-0 items-center gap-1">
+                {hasBlockingJsonIssue ? (
+                  <Button variant="outline" size="xs" onClick={handleRevertToValid} title="Restore last valid JSON">
+                    <RotateCcwIcon data-icon="inline-start" />
+                    Revert
+                  </Button>
+                ) : fixableCount > 0 ? (
+                  <Button disabled={traced} variant="secondary" size="xs" onClick={handleAutoFixAll} title="Apply safe quick-fixes automatically">
+                    <Wand2Icon data-icon="inline-start" />
+                    Fix ({fixableCount})
+                  </Button>
+                ) : null}
+                <Button variant="ghost" size="icon-xs" onClick={handleValidateNow} disabled={validating} title="Run validation now">
+                  <RefreshCwIcon className={cn(validating && "animate-spin")} />
+                </Button>
+                <Button variant="ghost" size="icon-xs" onClick={() => setDiagnosticsOpen((o) => !o)} title={diagnosticsOpen ? "Hide checks" : "Show checks"}>
+                  {diagnosticsOpen ? <ChevronDownIcon /> : <ChevronUpIcon />}
+                </Button>
+              </div>
+            </div>
+
+            {diagnosticsOpen ? (
+              <ScrollArea className="min-h-0 flex-1 border-t">
+                <div className="flex flex-col gap-1.5 p-2">
+                  {syntaxError ? (
+                    <div className="flex items-start justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-2 text-xs text-destructive">
+                      <div className="flex items-start gap-2">
+                        <XCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+                        <div>
+                          <div className="font-semibold">JSON Syntax Error</div>
+                          <div className="opacity-90">{syntaxError}</div>
+                        </div>
+                      </div>
+                      <Button variant="outline" size="xs" onClick={handleRevertToValid}>
+                        Revert
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {schemaErrors.map((se, idx) => (
+                    <button
+                      key={`se-${idx}`}
+                      type="button"
+                      onClick={() => {
+                        setJsonSheetOpen(true)
+                        if (se.path) {
+                          window.setTimeout(() => jsonRef.current?.jumpToPath(se.path), 100)
+                        }
+                      }}
+                      className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-destructive/15"
+                    >
+                      <XCircleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono text-[10px] font-semibold text-destructive">SCHEMA_ERROR</span>
+                          {se.path ? <span className="truncate font-mono text-[10px] text-muted-foreground">{se.path}</span> : null}
+                        </div>
+                        <div className="leading-snug text-foreground">{se.message}</div>
+                      </div>
+                    </button>
+                  ))}
+
+                  {!syntaxError && schemaErrors.length === 0 && (validation?.issues ?? []).length === 0 ? (
+                    <div className="flex items-center gap-2 rounded-md border bg-background px-2.5 py-2 text-xs text-muted-foreground">
+                      <CheckCircle2Icon className="size-3.5 text-emerald-600" />
+                      All checks passed — geometry, connectivity, ventilation &amp; stairs look clean!
+                    </div>
+                  ) : null}
+
+                  {!syntaxError && schemaErrors.length === 0
+                    ? (validation?.issues ?? []).map((issue, idx) => {
+                        const quickFixes = traced ? [] : getQuickFixesForIssue(parsedPlan, issue)
+                        return (
+                          <div
+                            key={`${issue.code}-${idx}`}
+                            className={cn(
+                              "flex flex-col gap-1.5 rounded-md border px-2.5 py-1.5 text-xs",
+                              issue.severity === "error"
+                                ? "border-destructive/35 bg-destructive/10"
+                                : "border-amber-400/40 bg-amber-50 dark:bg-amber-950/30"
+                            )}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleSelectIssue(issue)}
+                              className="flex items-start gap-2 text-left transition-opacity hover:opacity-80"
+                            >
+                              {issue.severity === "error" ? (
+                                <XCircleIcon className="mt-0.5 size-3.5 shrink-0 text-destructive" />
+                              ) : (
+                                <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-mono text-[10px] font-semibold opacity-80">{issue.code}</span>
+                                  <span className="truncate font-mono text-[10px] text-muted-foreground">{issue.json_path}</span>
+                                </div>
+                                <div className="leading-snug text-foreground">{issue.message}</div>
+                                {issue.suggestion ? (
+                                  <div className="mt-0.5 text-[11px] text-muted-foreground">Tip: {issue.suggestion}</div>
+                                ) : null}
+                              </div>
+                            </button>
+
+                            {quickFixes.length > 0 ? (
+                              <div className="flex flex-wrap items-center gap-1.5 pl-5">
+                                {quickFixes.map((fix) => (
+                                  <Button
+                                    key={fix.label}
+                                    variant="secondary"
+                                    size="xs"
+                                    onClick={() => {
+                                      const nextPlan = fix.apply(parsedPlan)
+                                      applyPlanChange(nextPlan)
+                                      toast.success(`Fixed: ${fix.label}`)
+                                    }}
+                                  >
+                                    <Wand2Icon data-icon="inline-start" />
+                                    {fix.label}
+                                  </Button>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        )
+                      })
+                    : null}
+                </div>
+              </ScrollArea>
+            ) : null}
+          </div>
+        </aside>
+      </div>
+
+      {/* Developer JSON Slide-over Sheet */}
+      <Sheet open={jsonSheetOpen} onOpenChange={setJsonSheetOpen}>
+        <SheetContent side="right" className="flex w-full flex-col gap-0 p-0 sm:max-w-2xl">
+          <SheetHeader className="border-b px-4 py-3">
+            <div className="flex items-center justify-between pr-8">
+              <div>
+                <SheetTitle className="flex items-center gap-2 text-sm">
+                  <Code2Icon className="size-4 text-primary" />
+                  Developer JSON Studio
+                </SheetTitle>
+                <SheetDescription className="text-xs">
+                  Direct schema-validated JSON editing, snippets, diff vs saved &amp; import/export.
+                </SheetDescription>
+              </div>
+              {hasBlockingJsonIssue ? (
+                <Button variant="outline" size="xs" onClick={handleRevertToValid}>
+                  <RotateCcwIcon data-icon="inline-start" />
+                  Revert to Valid
+                </Button>
+              ) : null}
+            </div>
+          </SheetHeader>
+          <div className="min-h-0 flex-1">
+            <JsonPlanStudio
+              ref={jsonRef}
+              value={jsonText}
+              savedValue={savedJsonText}
+              onChange={handleJsonChange}
+              syntaxError={syntaxError}
+              schemaErrors={schemaErrors}
+              validation={validation}
+              validating={validating}
+              selectedRoomId={selection.roomId}
+              activeFloorId={selection.floorId}
+              onCursorSpaceChange={handleCursorSpaceSync}
+            />
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* Project Details & White-Label Builder Branding Dialog */}
+      <Dialog open={metaOpen} onOpenChange={setMetaOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Project Details &amp; White-Label Branding</DialogTitle>
+            <DialogDescription>
+              Customer showcase metadata and builder title-block branding displayed on the viewer &amp; Blueprint PDF.
+            </DialogDescription>
+          </DialogHeader>
+          <ScrollArea className="max-h-[70vh] pr-2">
+            <FieldGroup>
+              <Field>
+                <FieldLabel>Project Title</FieldLabel>
+                <Input
+                  value={meta.title}
+                  onChange={(e) => { setMeta((m) => ({ ...m, title: e.target.value })); setDirty(true) }}
+                />
+              </Field>
+              <Field>
+                <FieldLabel>Subtitle</FieldLabel>
+                <Input
+                  placeholder="e.g., 40' × 60' East-Facing 4BHK Duplex"
+                  value={meta.subtitle}
+                  onChange={(e) => { setMeta((m) => ({ ...m, subtitle: e.target.value })); setDirty(true) }}
+                />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field>
+                  <FieldLabel>Configuration (BHK)</FieldLabel>
+                  <Input
+                    placeholder="3 BHK"
+                    value={meta.bhkLabel}
+                    onChange={(e) => { setMeta((m) => ({ ...m, bhkLabel: e.target.value })); setDirty(true) }}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>City / Location</FieldLabel>
+                  <Input
+                    placeholder="Bengaluru, Karnataka"
+                    value={meta.location}
+                    onChange={(e) => { setMeta((m) => ({ ...m, location: e.target.value })); setDirty(true) }}
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel>Description</FieldLabel>
+                <Textarea
+                  rows={2}
+                  value={meta.description}
+                  onChange={(e) => { setMeta((m) => ({ ...m, description: e.target.value })); setDirty(true) }}
+                />
+              </Field>
+
+              <Separator />
+              <div className="text-xs font-semibold text-foreground">
+                White-Label Builder / Engineering Company Branding
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <Field>
+                  <FieldLabel>Company Name</FieldLabel>
+                  <Input
+                    placeholder="e.g., Apex Civil & Builders"
+                    value={branding.company_name ?? ""}
+                    onChange={(e) => updateBrandingField("company_name", e.target.value)}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>Prepared By</FieldLabel>
+                  <Input
+                    placeholder="e.g., Jayanth — OneInfra"
+                    value={branding.prepared_by ?? ""}
+                    onChange={(e) => updateBrandingField("prepared_by", e.target.value)}
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel>Company Tagline</FieldLabel>
+                <Input
+                  placeholder="e.g., Turnkey Residential Construction & 3D Design"
+                  value={branding.tagline ?? ""}
+                  onChange={(e) => updateBrandingField("tagline", e.target.value)}
+                />
+              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field>
+                  <FieldLabel>Phone</FieldLabel>
+                  <Input
+                    placeholder="+91 98765 43210"
+                    value={branding.phone ?? ""}
+                    onChange={(e) => updateBrandingField("phone", e.target.value)}
+                  />
+                </Field>
+                <Field>
+                  <FieldLabel>Email</FieldLabel>
+                  <Input
+                    placeholder="plans@company.com"
+                    value={branding.email ?? ""}
+                    onChange={(e) => updateBrandingField("email", e.target.value)}
+                  />
+                </Field>
+              </div>
+              <Field>
+                <FieldLabel>Logo URL (optional)</FieldLabel>
+                <Input
+                  placeholder="https://..."
+                  value={branding.logo_url ?? ""}
+                  onChange={(e) => updateBrandingField("logo_url", e.target.value)}
+                />
+              </Field>
+            </FieldGroup>
+          </ScrollArea>
+          <DialogFooter>
+            <Button onClick={() => setMetaOpen(false)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* AI Layout Generator Dialog (OpenRouter DeepSeek) */}
+      <AILayoutDialog
+        open={aiOpen}
+        onOpenChange={setAiOpen}
+        currentPlan={parsedPlan}
+        onApplyPlan={(nextPlan, summary) => {
+          applyPlanChange(nextPlan)
+          toast.success(summary)
+        }}
+      />
+
+      {/* MCP Connection Modal */}
+      <MCPConnectDialog
+        open={mcpOpen}
+        onOpenChange={setMcpOpen}
+        currentSlug={project.slug}
+        liveConnected={liveConnected}
+      />
+
+      {/* Printable Builder-Grade Blueprint PDF Sheet */}
+      <BlueprintPrintSheet
+        open={blueprintOpen}
+        onOpenChange={setBlueprintOpen}
+        slug={project.slug}
+        title={meta.title || project.title}
+        subtitle={meta.subtitle}
+        location={meta.location}
+        bhkLabel={meta.bhkLabel}
+        plan={parsedPlan}
+      />
+    </div>
+  )
+}
