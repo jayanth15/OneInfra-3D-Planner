@@ -1384,6 +1384,46 @@ function useIsCompactOrTouch(): boolean {
   )
 }
 
+const qualityCaps = { "Ultra HD": 3, Balanced: 2, Performance: 1.25 }
+type Quality = keyof typeof qualityCaps
+const qualityKey = "oneinfra.renderQuality"
+
+function savedQuality(): Quality {
+  try {
+    const value = localStorage.getItem(qualityKey)
+    if (value === "Balanced" || value === "Performance") return value
+  } catch { /* Storage can be disabled in private browsers. */ }
+  return "Ultra HD"
+}
+
+function AdaptiveResolution({ quality, compact }: { quality: Quality; compact: boolean }) {
+  const last = React.useRef(new THREE.Vector3())
+  const motion = React.useRef({ until: 0, slowFrames: 0, slow: false })
+  useFrame(({ camera, size, viewport, setDpr }, delta) => {
+    const now = performance.now()
+    const m = motion.current
+    // Track the camera itself so damping, presets and room focus count as motion.
+    if (last.current.distanceToSquared(camera.position) > 0.000001) {
+      if (now >= m.until) {
+        m.slowFrames = 0
+        m.slow = false
+      }
+      if (delta > 1 / 28 && ++m.slowFrames >= 4) m.slow = true
+      last.current.copy(camera.position)
+      m.until = now + 280
+    }
+    const memory = (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+    const lowMemory = memory !== undefined && memory <= 4
+    const pixels = lowMemory ? 2_500_000 : compact ? 4_000_000 : 9_000_000
+    const limit = Math.sqrt(pixels / Math.max(1, size.width * size.height))
+    const movingCap = m.slow || lowMemory || quality === "Performance" ? 1 : 1.5
+    const dpr = Math.min(Math.max(1, window.devicePixelRatio), qualityCaps[quality],
+      limit, now < m.until ? movingCap : Infinity)
+    if (viewport.dpr !== dpr) setDpr(dpr)
+  })
+  return null
+}
+
 function CameraRig({
   plan,
   levelMode,
@@ -1986,6 +2026,7 @@ export function FloorPlan3D({
   const joystickRef = React.useRef<JoystickVector>({ x: 0, y: 0 })
   const walkTargetRef = React.useRef<WalkTargetState | null>(null)
   const isCompactOrTouch = useIsCompactOrTouch()
+  const [quality, setQuality] = React.useState<Quality>(savedQuality)
 
   const [internalViewMode, setInternalViewMode] = React.useState<View3DMode>("orbit")
   const activeViewMode = viewMode ?? internalViewMode
@@ -2133,7 +2174,7 @@ export function FloorPlan3D({
       <Canvas
         aria-label={`Interactive 3D plan, ${plan.floors.length} levels. Use the floor buttons to change level.`}
         shadows={{ type: THREE.PCFShadowMap }}
-        dpr={[1, isCompactOrTouch ? 1.25 : 1.75]}
+        dpr={1}
         camera={{
           position: [cx + span * (plan.plot.road.side === "W" ? -1.12 : 1.12), span * 1.02, cz + span * 1.12],
           fov: 38,
@@ -2263,7 +2304,21 @@ export function FloorPlan3D({
             compassNeedleRef={compassNeedleRef}
           />
         )}
+        <AdaptiveResolution quality={quality} compact={isCompactOrTouch} />
       </Canvas>
+
+      <select
+        aria-label="3D rendering quality"
+        className="absolute top-20 right-2.5 z-10 h-9 rounded-lg border bg-background/95 px-2 text-xs font-medium text-foreground shadow-sm"
+        value={quality}
+        onChange={event => {
+          const next = event.target.value as Quality
+          setQuality(next)
+          try { localStorage.setItem(qualityKey, next) } catch { /* Session only. */ }
+        }}
+      >
+        {Object.keys(qualityCaps).map(name => <option key={name}>{name}</option>)}
+      </select>
 
       {/* Top-Left: Enter Walkthrough button (Orbit mode) OR Exit + Walkthrough controls */}
       {FIRST_PERSON_ENABLED && allowWalkthrough ? (
