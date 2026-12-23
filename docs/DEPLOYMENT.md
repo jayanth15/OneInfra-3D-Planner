@@ -4,9 +4,11 @@ Project **OneInfra** → environment **production**.
 
 | Service | Dokploy type | Internal name | Public URL |
 | --- | --- | --- | --- |
-| oneinfra-3D-frontend | Application (Dockerfile) | `oneinfra-3d-frontend-x4o7bn` | https://oneinfra-3d-frontend-x4o7bn-4c362f-157-20-172-114.sslip.io |
+| oneinfra-3D-frontend | Application (Dockerfile) | `oneinfra-3d-frontend-x4o7bn` | https://3d.oneinfra.in |
 | oneinfra-3D-backend | Application (Dockerfile) | `oneinfra-3d-backend-tchfft` | https://oneinfra-3d-backend-tchfft-a36dfc-157-20-172-114.sslip.io |
 | OneInfra-3D-Database | PostgreSQL 18 | `oneinfra-3d-db-5z9dyk:5432` | Internal only |
+
+The frontend custom domain `3d.oneinfra.in` resolves to `157.20.172.114` and uses automatic Let's Encrypt TLS on port 3000. The original `sslip.io` frontend hostname remains enabled as an alternate address.
 
 Both applications track `jayanth15/OneInfra-3D-Planner` on `main` and deploy through their own Dockerfile. Frontend proxies `/api/*` and `/mcp` to the backend over the Dokploy network through `API_INTERNAL_URL` (supplied as a build argument because Next bakes rewrites at build time). The backend uses `postgresql+psycopg://` with a pooled SQLAlchemy engine and creates its schema on start.
 

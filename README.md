@@ -2,7 +2,7 @@
 
 An Indian-first residential architecture studio, **Model Context Protocol (MCP) server**, and B2B client presentation platform. Plans are authored through the AI/MCP agent — from an architect's drawing or a written brief — reviewed in a read-only 2D/3D Studio, and published as view-only interactive models with layered **AutoCAD `.DXF`** and white-labeled **Blueprint PDF** exports.
 
-**Live deployment:** [OneInfra Studio](https://oneinfra-3d-frontend-x4o7bn-4c362f-157-20-172-114.sslip.io) · [Backend health](https://oneinfra-3d-backend-tchfft-a36dfc-157-20-172-114.sslip.io/api/health) · [Deployment guide](docs/DEPLOYMENT.md) · [Asset database plan](docs/ASSET_STORAGE_PLAN.md)
+**Live deployment:** [OneInfra Studio](https://3d.oneinfra.in) · [Backend health](https://oneinfra-3d-backend-tchfft-a36dfc-157-20-172-114.sslip.io/api/health) · [Deployment guide](docs/DEPLOYMENT.md) · [Asset database plan](docs/ASSET_STORAGE_PLAN.md)
 
 ## Key Capabilities
 
