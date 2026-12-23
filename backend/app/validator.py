@@ -101,24 +101,27 @@ def _validate_plot_and_road(plan: ArchitecturalPlanDocument, issues: list[Valida
         )
 
     sb = p.setbacks_ft
-    frontage, depth = (p.length_ft, p.width_ft) if p.road.side in ("E", "W") else (p.width_ft, p.length_ft)
-    if sb.left + sb.right >= frontage:
+    # For east/west roads, front/back run along plot width (X) and left/right
+    # along length (Z). Use each setback's own plot axis, not labels alone.
+    front_back_total, front_back_span = sb.front + sb.back, (p.width_ft if p.road.side in ("E", "W") else p.length_ft)
+    left_right_total, left_right_span = sb.left + sb.right, (p.length_ft if p.road.side in ("E", "W") else p.width_ft)
+    if left_right_total >= left_right_span:
         issues.append(
             ValidationIssue(
                 severity="error",
                 code="SETBACK_EXCEEDS_PLOT",
                 json_path="plot.setbacks_ft",
-                message=f"Combined left+right setbacks ({sb.left + sb.right} ft) exceed frontage ({frontage} ft).",
+                message=f"Combined left+right setbacks ({left_right_total} ft) exceed their plot axis ({left_right_span} ft).",
                 suggestion="Reduce left/right setbacks to leave a buildable envelope.",
             )
         )
-    if sb.front + sb.back >= depth:
+    if front_back_total >= front_back_span:
         issues.append(
             ValidationIssue(
                 severity="error",
                 code="SETBACK_EXCEEDS_PLOT",
                 json_path="plot.setbacks_ft",
-                message=f"Combined front+back setbacks ({sb.front + sb.back} ft) exceed plot depth ({depth} ft).",
+                message=f"Combined front+back setbacks ({front_back_total} ft) exceed their plot axis ({front_back_span} ft).",
                 suggestion="Reduce front/back setbacks to leave a buildable envelope.",
             )
         )
