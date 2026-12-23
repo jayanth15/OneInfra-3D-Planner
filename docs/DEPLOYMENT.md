@@ -22,7 +22,7 @@ Frontend build arg: `API_INTERNAL_URL=http://oneinfra-3d-backend-tchfft:8000`. R
 
 ## MCP
 
-Remote Streamable HTTP endpoint: `https://oneinfra-3d-frontend-x4o7bn-4c362f-157-20-172-114.sslip.io/mcp` (the backend URL also works). Send `Authorization: Bearer $MCP_API_TOKEN`. The OpenCode remote MCP entry `oneinfra` uses the same URL and token. The existing admin chat and MCP tools write directly to deployed Postgres.
+Remote Streamable HTTP endpoint: `https://3d.oneinfra.in/mcp` (the backend URL also works). Send `Authorization: Bearer $MCP_API_TOKEN`. The OpenCode remote MCP entry `oneinfra` uses the same URL and token. The existing admin chat and MCP tools write directly to deployed Postgres.
 
 ### Pushing local AI-generated projects
 
