@@ -24,7 +24,7 @@ coverage/
 backend/data/*.db
 backend/data/*.db-*
 backend/data/*.sqlite*
-projects/
+/projects/
 
 # Local tooling
 .DS_Store
