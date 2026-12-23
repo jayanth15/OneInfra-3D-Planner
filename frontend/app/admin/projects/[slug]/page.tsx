@@ -700,6 +700,7 @@ export default function AdminReviewWorkspacePage() {
                 </div>
                 <div className="relative min-h-0">
                   <FloorPlan3D
+                    projectSlug={slug}
                     plan={plan}
                     levelMode={levelMode}
                     cutaway={cutaway}
@@ -716,6 +717,7 @@ export default function AdminReviewWorkspacePage() {
             ) : (
               <div className="relative h-full w-full">
                 <FloorPlan3D
+                  projectSlug={slug}
                   plan={plan}
                   levelMode={levelMode}
                   cutaway={cutaway}

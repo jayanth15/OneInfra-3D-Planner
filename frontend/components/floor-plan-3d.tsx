@@ -22,6 +22,7 @@ import * as THREE from "three"
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib"
 
 import { ModernFurnitureMesh } from "@/components/furniture-3d"
+import { StudioDetails, studioFurniture } from "./studio-furnishings"
 import { ArchitecturalAsset, AssetGroup, feetPerMetre } from "./architectural-asset"
 import { Button } from "@/components/ui/button"
 import {
@@ -63,6 +64,7 @@ export type CameraPreset = "iso" | "top" | "front" | "side" | "reset"
 export type View3DMode = "orbit" | "walkthrough"
 
 interface FloorPlan3DProps {
+  projectSlug?: string
   plan: ArchitecturalPlanDocument
   levelMode: ViewLevelMode
   cutaway: boolean
@@ -1062,6 +1064,7 @@ function WallMesh({
 }
 
 function FloorLevelGroup({
+  studio10,
   bakeKey,
   compiled,
   elevationY,
@@ -1078,6 +1081,7 @@ function FloorLevelGroup({
   onWalkToPoint,
 }: {
   compiled: CompiledFloor
+  studio10: boolean
   bakeKey?: string
   elevationY: number
   cutaway: boolean
@@ -1163,17 +1167,23 @@ function FloorLevelGroup({
           floorHeight={compiled.default_wall_height_ft + compiled.slab_thickness_ft}
         />
       ))}
+      {showFurniture && studio10 && <StudioDetails floor={compiled} cutaway={cutaway} />}
       {showFurniture
-        ? compiled.furniture.map((item) => (
+        ? compiled.furniture.map((item) => {
+          const room = compiled.rooms.find(r => r.id === item.space_id)
+          const upgrade = studio10 && room && studioFurniture(item, room)
+          const original = (
             <ModernFurnitureMesh
               key={item.id}
               item={item}
               furniture={compiled.furniture}
-              room={compiled.rooms.find((room) => room.id === item.space_id)}
+              room={room}
               cutaway={cutaway}
               floorHeight={compiled.default_wall_height_ft}
             />
-          ))
+          )
+          return upgrade ? <AssetGroup key={item.id} fallback={original}>{upgrade}</AssetGroup> : original
+        })
         : null}
     </group>
   )
@@ -1425,12 +1435,14 @@ function AdaptiveResolution({ quality, compact }: { quality: Quality; compact: b
 }
 
 function CameraRig({
+  studio10,
   plan,
   levelMode,
   cameraRequest,
   focusRoom,
   compassNeedleRef,
 }: {
+  studio10: boolean
   plan: ArchitecturalPlanDocument
   levelMode: ViewLevelMode
   cameraRequest?: { preset: CameraPreset; seq: number } | null
@@ -1501,12 +1513,24 @@ function CameraRig({
         return
       }
     }
+    // Look towards the fronts of the fitted cabinets and headboards.
+    if (studio10 && levelMode === floor.id && ["bedroom", "kitchen", "living", "dining", "bathroom"].includes(sp.type)) {
+      const kitchen = sp.type === "kitchen"
+      const close = sp.type === "dining" || sp.type === "bathroom"
+      const dist = Math.max(close ? 13 : 16, (close ? 9 : 13) / aspect)
+      const target = new THREE.Vector3(rx, elev + 1.4, rz)
+      if (sp.type === "living") target.z -= 1.8
+      if (kitchen) target.add(new THREE.Vector3(1, 0, .9))
+      const offset = new THREE.Vector3(-.56, .86, kitchen ? -.54 : .44)
+      animRef.current = { pos: target.clone().addScaledVector(offset, dist), target }
+      return
+    }
     const dist = Math.max(16, Math.max(sp.size.width_ft, sp.size.length_ft) * 1.55)
     animRef.current = {
       pos: new THREE.Vector3(rx + dist * 0.72, elev + dist * 0.95, rz + dist * 0.72),
       target: new THREE.Vector3(rx, elev + 1.2, rz),
     }
-  }, [focusRoom, plan.floors, levelMode])
+  }, [focusRoom, plan.floors, levelMode, studio10, aspect])
 
   useFrame((state, delta) => {
     // Restore exterior dollhouse optics on first frame (e.g., when returning from Walkthrough)
@@ -2006,6 +2030,7 @@ function WalkthroughLight({ floor, elevation, size }: {
 }
 
 export function FloorPlan3D({
+  projectSlug,
   plan,
   levelMode,
   cutaway,
@@ -2252,6 +2277,7 @@ export function FloorPlan3D({
             key={`${compiled.id}-${isWalkthrough ? "walk" : levelMode}`}
             compiled={compiled}
             bakeKey={isWalkthrough && Math.abs(levelIndex-clampedWalkFloorIdx) <= 1 ? bakeKey : undefined}
+            studio10={projectSlug === "thiruvannamalai"}
             elevationY={elevationY}
             cutaway={
               isWalkthrough
@@ -2297,6 +2323,7 @@ export function FloorPlan3D({
           />
         ) : (
           <CameraRig
+            studio10={projectSlug === "thiruvannamalai"}
             plan={plan}
             levelMode={levelMode}
             cameraRequest={cameraRequest}

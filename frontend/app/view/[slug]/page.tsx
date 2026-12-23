@@ -92,6 +92,15 @@ export default function CustomerViewPage() {
       .getProject(slug)
       .then((data) => {
         if (!active) return
+        const query = new URLSearchParams(window.location.search)
+        const floor = data.plan_data.floors.find(f => f.id === query.get("floor"))
+        if (floor) {
+          setLevelMode(floor.id)
+          setShowLabels(query.get("labels") !== "off")
+          const room = floor.built_up_area.spaces.find(r => r.id === query.get("room"))
+          if (room) setFocusRoom({ floorId: floor.id, roomId: room.id, seq: 1 })
+          else if (query.get("camera") === "top") setCameraRequest({ preset: "top", seq: 1 })
+        }
         setLoadState({ slug, project: data, error: null })
       })
       .catch((err) => {
@@ -438,6 +447,7 @@ export default function CustomerViewPage() {
           {displayMode !== "2d" ? (
             <div className="relative min-h-0">
               <FloorPlan3D
+                projectSlug={project.slug}
                 plan={plan}
                 levelMode={levelMode}
                 cutaway={cutaway}
